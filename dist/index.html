@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="application-name" content="PWA Chess">
+  <meta name="description" content="Play two-player chess offline on one device.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="icon" type="image/x-icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20100%20100%22%3E%3Cg%20transform=%22translate(8%209.5)%20scale(1.35)%22%3E%3Cpath%20d=%22M17%2044c.5-9%206-13%2012-18l-7%202-5%205-7-5%207-13%208-4%202-6%207%205c12%202%2018%2012%2018%2034Z%20M18%2044h28l5%206v5H13v-5Z%22%20fill=%22%23ffb86c%22%20stroke=%22%23702f16%22%20stroke-width=%221.6%22%20stroke-linejoin=%22round%22/%3E%3Cpath%20d=%22M24%2018h1M34%2011c8%206%2012%2016%2011%2025%20M18%2050h28%22%20fill=%22none%22%20stroke=%22%23863d17%22%20stroke-width=%221.7%22%20stroke-linecap=%22round%22/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <title>PWA Chess</title>
+</head>
+<body>
+  <div class="app">
+    <main class="game" aria-label="PWA Chess">
+      <div id="top-seat"></div>
+
+      <div class="board-frame">
+        <div id="board" class="board" role="group" aria-label="Chessboard"></div>
+      </div>
+
+      <div id="bottom-seat"></div>
+      <div class="visually-hidden" role="status">
+        <span id="status">White to move</span><span id="detail"></span>
+      </div>
+    </main>
+  </div>
+
+  <template id="seat-template">
+    <section class="seat">
+      <div class="seat-info">
+        <div class="seat-summary">
+          <span class="side" aria-hidden="true"></span>
+          <div>
+            <p><span class="seat-name"></span> <span class="offline" role="img" aria-label="Offline ready" title="Offline ready" hidden></span></p>
+            <p class="seat-status"></p>
+          </div>
+        </div>
+        <div class="seat-timing">
+          <div class="clock" role="timer" hidden><strong></strong></div>
+          <button class="pause-clock" type="button" aria-label="Pause clocks" title="Pause clocks" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="pause-icon" d="M9 5v14m6-14v14"/>
+              <path class="resume-icon" d="m9 5 11 7-11 7z" hidden/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="seat-actions" role="group" aria-label="Game controls">
+        <button type="button" data-action="undo" aria-label="Undo" title="Undo" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6 3 11l5 5M3 11h11a5 5 0 0 1 0 10h-2"/></svg>
+          <span class="action-label">Undo</span>
+        </button>
+        <button type="button" data-action="redo" aria-label="Redo" title="Redo" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 6 5 5-5 5m5-5H10a5 5 0 0 0 0 10h2"/></svg>
+          <span class="action-label">Redo</span>
+        </button>
+        <button type="button" data-action="flip" aria-label="Flip board" title="Flip board">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-5m5 0v5M4 17h5m-5 0v-5m16-5-4-3a8 8 0 0 0-11 6m-1 7 4 3a8 8 0 0 0 11-6"/></svg>
+          <span class="action-label">Flip</span>
+        </button>
+        <button type="button" data-action="moves" aria-label="Moves" title="Moves" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1"/></svg>
+          <span class="action-label">Moves</span>
+        </button>
+        <button class="primary" type="button" data-action="new" aria-label="New game" title="New game" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+          <span class="action-label">New game</span>
+        </button>
+        <button type="button" data-action="install" aria-label="Install PWA Chess" title="Install PWA Chess" aria-haspopup="dialog" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+        </button>
+      </div>
+    </section>
+  </template>
+  <dialog id="promotion" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">Promote pawn</h2>
+    <div id="promotion-options" class="promotion-options"></div>
+    <form method="dialog"><button class="secondary">Cancel</button></form>
+  </dialog>
+  <dialog id="reset" aria-labelledby="reset-title">
+    <h2 id="reset-title">New game</h2>
+    <p id="reset-note" hidden>This replaces the current game.</p>
+    <form method="dialog" class="new-game-form">
+      <label for="time-control">Time per player</label>
+      <select id="time-control">
+        <option value="">Untimed</option>
+        <option value="1+0">1 minute</option>
+        <option value="3+2">3 minutes + 2 seconds per move</option>
+        <option value="5+0">5 minutes</option>
+        <option value="10+0">10 minutes</option>
+        <option value="15+10">15 minutes + 10 seconds per move</option>
+      </select>
+      <p id="timed-note" hidden>White’s clock starts when you tap Start game. Clocks keep running in the background unless paused.</p>
+      <div class="dialog-actions">
+        <button class="secondary" value="cancel">Cancel</button>
+        <button class="primary" value="confirm">Start game</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="history" aria-labelledby="history-title">
+    <h2 id="history-title">Moves</h2>
+    <div id="history-content" class="history-content">
+      <p id="no-moves">Moves will appear here.</p>
+      <ol id="moves" class="moves"></ol>
+    </div>
+    <form method="dialog"><button class="secondary">Close</button></form>
+  </dialog>
+  <dialog id="install-help" aria-labelledby="install-title">
+    <h2 id="install-title">Install PWA Chess</h2>
+    <p id="install-text"></p>
+    <form method="dialog"><button class="secondary">Done</button></form>
+  </dialog>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

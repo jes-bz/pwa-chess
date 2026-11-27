@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "PWA Chess",
+  "short_name": "PWA Chess",
+  "description": "Offline two-player chess on one device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {"src": "./knight-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "./knight-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+  ]
+}
