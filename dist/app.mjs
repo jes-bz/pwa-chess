@@ -88,7 +88,7 @@ function store(key, value) {
 
 const modes = [...timeControl.options].map((option) => option.value).filter(Boolean);
 const game = new Game(modes, levels.length, load(storageKey));
-const settings = { showEval: load(settingsKey)?.showEval === true };
+const settings = { showEval: load(settingsKey)?.showEval !== false };
 levelSelect.append(...levels.map(({ name }, index) => new Option('Level ' + (index + 1) + ' · ' + name, index + 1)));
 levelSelect.value = '4';
 

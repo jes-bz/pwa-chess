@@ -1,4 +1,4 @@
-const cacheName = 'pocket-chess-v15';
+const cacheName = 'pocket-chess-v16';
 const appUrl = self.registration.scope;
 const shellUrl = new URL(appUrl);
 const indexPath = new URL('index.html', shellUrl).pathname;
