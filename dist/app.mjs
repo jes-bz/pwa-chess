@@ -1,4 +1,5 @@
-import { Game } from './game.mjs';
+import { Engine, levels, whiteExpectation, resultExpectation, formatEval, gradeMove } from './engine.mjs';
+import { Game, fromUci } from './game.mjs';
 
 const $ = (id) => document.getElementById(id);
 const app = document.querySelector('.app');
@@ -10,7 +11,9 @@ for (const type of ['gesturestart', 'gesturechange']) {
 }
 
 const storageKey = 'pocket-chess.game.v1';
+const settingsKey = 'pocket-chess.settings.v1';
 const pieceNames = { p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' };
+const pieceOrder = 'qrbnp';
 const playerNames = { w: 'White', b: 'Black' };
 const drawReasons = {
   stalemate: 'Stalemate',
@@ -18,11 +21,21 @@ const drawReasons = {
   repetition: 'Threefold repetition',
   'fifty-move': 'Fifty-move rule'
 };
+const grades = {
+  inaccuracy: { mark: '?!', label: 'Inaccuracies' },
+  mistake: { mark: '?', label: 'Mistakes' },
+  blunder: { mark: '??', label: 'Blunders' }
+};
 const timeControl = $('time-control');
+const opponentSelect = $('opponent');
+const colorSelect = $('player-color');
+const levelSelect = $('level');
 const promotionDialog = $('promotion');
 const resetDialog = $('reset');
 const historyDialog = $('history');
 const installDialog = $('install-help');
+const evalToggle = $('eval-toggle');
+const reviewButton = $('review-start');
 const seats = ['top', 'bottom'].map((position) => {
   const card = $('seat-template').content.firstElementChild.cloneNode(true);
   $(position + '-seat').append(card);
@@ -33,12 +46,16 @@ const seats = ['top', 'bottom'].map((position) => {
   controls.redo.addEventListener('click', redoMove);
   controls.flip.addEventListener('click', flipBoard);
   controls.moves.addEventListener('click', () => showMoves(position));
+  controls.hint.addEventListener('click', showHint);
   controls.new.addEventListener('click', () => showNewGame(position));
   controls.install.addEventListener('click', () => installApp(position));
   return {
     position, card, pause, controls,
     name: card.querySelector('.seat-name'),
     status: card.querySelector('.seat-status'),
+    material: card.querySelector('.seat-material'),
+    meter: card.querySelector('.seat-meter'),
+    eval: card.querySelector('.seat-eval'),
     offline: card.querySelector('.offline'),
     timing: card.querySelector('.seat-timing'),
     clock: card.querySelector('.clock'),
@@ -53,21 +70,60 @@ let keyboardIndex = 0;
 let installPrompt;
 let clockTimer;
 
-let saved;
-try {
-  saved = JSON.parse(localStorage.getItem(storageKey));
-} catch {
-  saved = null;
-}
-const modes = [...timeControl.options].map((option) => option.value).filter(Boolean);
-const game = new Game(modes, saved);
-
-function save() {
+function load(key) {
   try {
-    localStorage.setItem(storageKey, game.serialize());
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function store(key, value) {
+  try {
+    localStorage.setItem(key, value);
   } catch {
     return;
   }
+}
+
+const modes = [...timeControl.options].map((option) => option.value).filter(Boolean);
+const game = new Game(modes, levels.length, load(storageKey));
+const settings = { showEval: load(settingsKey)?.showEval === true };
+levelSelect.append(...levels.map(({ name }, index) => new Option('Level ' + (index + 1) + ' · ' + name, index + 1)));
+levelSelect.value = '4';
+
+function save() {
+  store(storageKey, game.serialize());
+}
+
+const engine = new Engine();
+const analysis = new Map();
+const minimumThink = 500;
+const hintSearch = { depth: 20, movetime: 1000 };
+const evalSearch = { depth: 20, movetime: 1500 };
+const reviewSearch = { depth: 12, movetime: 600 };
+const reviewReuseDepth = 10;
+let thinking = null;
+let hint = null;
+let evaluation = null;
+let evalKey = null;
+let review = null;
+
+function positionKey(moves = game.uciMoves) {
+  return moves.join(' ');
+}
+
+function remember(key, result) {
+  const known = analysis.get(key);
+  if (result?.line && (!known || result.line.depth >= known.depth)) analysis.set(key, { ...result.line, best: result.best });
+}
+
+function computerToMove() {
+  return Boolean(game.computer && game.canPlay && game.turn === game.computer.color);
+}
+
+function hintAvailable() {
+  return game.canPlay && !computerToMove() && !hint;
 }
 
 function formatTime(milliseconds) {
@@ -86,21 +142,56 @@ function openDialog(dialog, position) {
   dialog.showModal();
 }
 
+function renderMaterial(seat, color, taken, lead, visible) {
+  seat.material.hidden = !visible;
+  const opponent = color === 'w' ? 'b' : 'w';
+  const groups = [...pieceOrder].map((type) => taken.filter((piece) => piece === type)).filter((group) => group.length);
+  const nodes = groups.map((group) => {
+    const span = document.createElement('span');
+    span.className = 'captured';
+    for (const type of group) {
+      const image = pieceImage();
+      image.src = './pieces/' + opponent + type + '.png';
+      image.alt = pieceNames[type];
+      span.append(image);
+    }
+    return span;
+  });
+  if (lead > 0) nodes.push('+' + lead);
+  seat.material.replaceChildren(...nodes);
+}
+
+function seatStatus(color, computer, title, detail, paused, checked) {
+  const { turn, result } = game;
+  if (result) return title + ' · ' + detail;
+  if (paused) return detail;
+  if (computer && color !== turn) return 'Level ' + computer.level + ' · ' + levels[computer.level - 1].name;
+  if (color !== turn) return title;
+  if (computer) return engine.failed ? 'Engine unavailable' : 'Thinking…';
+  if (hint?.pending) return 'Finding a hint…';
+  if (hint?.failed) return 'Hint unavailable';
+  if (hint) return 'Hint · ' + hint.san;
+  return checked ? 'In check' : 'Your move';
+}
+
 function renderSeats(title, detail, checked) {
   const { turn, mode, result, running, canUndo, canRedo } = game;
   const paused = Boolean(mode && !result && !running);
   const pauseLabel = paused ? 'Resume clocks' : 'Pause clocks';
+  const canHint = hintAvailable();
+  const taken = game.piecesTakenBy();
+  const lead = game.whiteMaterialLead();
+  const anyCaptures = taken.w.length + taken.b.length > 0;
   for (const seat of seats) {
     const color = seatColor(seat.position);
-    const player = playerNames[color];
+    const computer = game.computer?.color === color ? game.computer : null;
+    const player = computer ? 'Computer' : playerNames[color];
     seat.card.dataset.color = color;
     seat.card.setAttribute('aria-label', player + ' seat');
     seat.card.classList.toggle('to-move', !result && !paused && color === turn);
     seat.name.textContent = player;
-    seat.status.textContent = result ? title + ' · ' + detail
-      : paused ? detail
-      : color === turn ? (checked ? 'In check' : 'Your move')
-      : title;
+    seat.status.textContent = seatStatus(color, computer, title, detail, paused, checked);
+    renderMaterial(seat, color, taken[color], color === 'w' ? lead : -lead, anyCaptures);
     seat.timing.hidden = !mode;
     seat.clock.hidden = !mode;
     seat.clock.setAttribute('aria-label', player + ' clock');
@@ -111,6 +202,7 @@ function renderSeats(title, detail, checked) {
     seat.resumeIcon.toggleAttribute('hidden', !paused);
     seat.controls.undo.disabled = !canUndo;
     seat.controls.redo.disabled = !canRedo;
+    seat.controls.hint.disabled = !canHint;
   }
 }
 
@@ -173,6 +265,7 @@ function renderBoard() {
   const { lastMove, turn, checked, flipped } = game;
   const top = seatColor('top');
   const targets = new Map(candidates.map((move) => [move.to, move]));
+  const shownHint = hint?.san ? hint : null;
   const pieces = game.board().flat();
   squares.forEach((cell, index) => {
     const { button, rank, file } = cell;
@@ -188,16 +281,19 @@ function renderBoard() {
     const piece = pieces[position];
     const target = targets.get(square);
     const capture = Boolean(target?.captured);
+    const hinted = shownHint?.from === square ? ', hint: move this piece'
+      : shownHint?.to === square ? ', hint: move here' : '';
     button.classList.toggle('last', lastMove?.from === square || lastMove?.to === square);
     const pressed = selected === square;
     button.classList.toggle('selected', pressed);
     button.classList.toggle('target', Boolean(target));
     button.classList.toggle('capture', capture);
+    button.classList.toggle('hint', Boolean(hinted));
     button.classList.toggle('checked', checked && piece?.type === 'k' && piece.color === turn);
     if (button.getAttribute('aria-pressed') !== String(pressed)) button.setAttribute('aria-pressed', String(pressed));
     const name = piece ? playerNames[piece.color] + ' ' + pieceNames[piece.type] : 'empty';
-    const hint = capture ? ', legal capture' : target ? ', legal move' : '';
-    const label = square + ', ' + name + hint;
+    const legal = capture ? ', legal capture' : target ? ', legal move' : '';
+    const label = square + ', ' + name + legal + hinted;
     if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
 
     if (!piece) {
@@ -213,10 +309,12 @@ function renderBoard() {
 }
 
 function renderStatus() {
-  const { turn, mode, running, checked, result, moveCount } = game;
+  const { turn, mode, running, checked, result, moveCount, computer } = game;
   const player = playerNames[turn];
   let title = player + ' to move';
-  let detail = moveCount ? 'Move ' + (Math.floor(moveCount / 2) + 1) : 'Local two-player';
+  let detail = moveCount ? 'Move ' + (Math.floor(moveCount / 2) + 1)
+    : computer ? 'Vs computer · Level ' + computer.level
+    : 'Local two-player';
   if (result?.reason === 'checkmate') {
     title = playerNames[result.winner] + ' wins';
     detail = 'Checkmate';
@@ -236,18 +334,51 @@ function renderStatus() {
   renderSeats(title, detail, checked);
 }
 
+function renderEval() {
+  const { result } = game;
+  const line = result ? null : evaluation;
+  const white = result ? resultExpectation(result) : line ? whiteExpectation(line) : 0.5;
+  for (const seat of seats) {
+    const color = seatColor(seat.position);
+    const share = Math.round((color === 'w' ? white : 1 - white) * 100);
+    seat.meter.hidden = !settings.showEval;
+    seat.meter.style.setProperty('--share', share + '%');
+    seat.meter.setAttribute('aria-valuenow', share);
+    seat.meter.setAttribute('aria-label', playerNames[color] + ' winning chances');
+    const shown = settings.showEval && line && game.computer?.color !== color;
+    seat.eval.textContent = shown ? formatEval(line, color === 'w' ? 1 : -1) : '';
+  }
+  evalToggle.checked = settings.showEval;
+  $('eval-text').textContent = settings.showEval && line ? formatEval(line) : '';
+}
+
+function moveCell(ply, san, entry) {
+  if (!entry) {
+    const span = document.createElement('span');
+    span.textContent = san;
+    return span;
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'move';
+  button.dataset.ply = ply;
+  button.setAttribute('aria-pressed', 'false');
+  button.textContent = san + (grades[entry.grade]?.mark ?? '');
+  if (entry.grade) button.classList.add(entry.grade);
+  return button;
+}
+
 function renderMoves() {
   const moves = game.notation();
+  const reviewed = review?.key === positionKey() ? review.moves : null;
   const fragment = document.createDocumentFragment();
   for (let i = 0; i < moves.length; i += 2) {
     const row = document.createElement('li');
     const number = document.createElement('span');
     number.className = 'move-number';
     number.textContent = (i / 2 + 1) + '.';
-    const white = document.createElement('span');
-    white.textContent = moves[i];
-    const black = document.createElement('span');
-    black.textContent = moves[i + 1] ?? '';
+    const white = moveCell(i, moves[i], reviewed?.[i]);
+    const black = moves[i + 1] ? moveCell(i + 1, moves[i + 1], reviewed?.[i + 1]) : document.createElement('span');
     row.append(number, white, black);
     fragment.append(row);
   }
@@ -255,15 +386,174 @@ function renderMoves() {
   $('no-moves').hidden = moves.length > 0;
 }
 
+function renderReview() {
+  const current = review?.key === positionKey() ? review : null;
+  const status = $('review-status');
+  const summary = $('review-summary');
+  reviewButton.disabled = !game.moveCount || Boolean(current && !current.error);
+  reviewButton.textContent = current?.moves ? 'Reviewed' : 'Review game';
+  status.hidden = !current || Boolean(current.moves);
+  status.textContent = current?.error ? 'The engine is unavailable.'
+    : current ? 'Reviewing… ' + current.done + ' of ' + current.total + ' positions' : '';
+  summary.hidden = !current?.moves;
+  if (current?.moves) {
+    const rows = [['Accuracy', (stats) => stats.moves ? Math.round(stats.accuracy / stats.moves) + '%' : '—']];
+    for (const [grade, { label }] of Object.entries(grades)) rows.push([label, (stats) => String(stats[grade])]);
+    summary.tBodies[0].replaceChildren(...rows.map(([label, value]) => {
+      const row = document.createElement('tr');
+      const heading = document.createElement('th');
+      heading.scope = 'row';
+      heading.textContent = label;
+      row.append(heading, ...['w', 'b'].map((color) => {
+        const cell = document.createElement('td');
+        cell.textContent = value(current.stats[color]);
+        return cell;
+      }));
+      return row;
+    }));
+  }
+  if (!current?.moves) $('review-detail').hidden = true;
+}
+
 function renderGame() {
+  document.documentElement.toggleAttribute('data-computer', Boolean(game.computer));
   renderStatus();
   renderBoard();
   renderClocks();
+  renderEval();
   if (game.running) {
     clockTimer ??= setInterval(tickClock, 100);
   } else {
     clearInterval(clockTimer);
     clockTimer = undefined;
+  }
+}
+
+async function playComputer() {
+  const key = computerToMove() ? positionKey() : null;
+  if (thinking === key) return;
+  engine.cancel('move');
+  thinking = key;
+  if (key === null) return;
+  engine.cancel('eval');
+  const { skill, depth, movetime } = levels[game.computer.level - 1];
+  const started = Date.now();
+  const result = await engine.search({ moves: game.uciMoves, skill, depth, movetime, tag: 'move' });
+  if (thinking !== key) return;
+  await new Promise((resolve) => setTimeout(resolve, minimumThink - (Date.now() - started)));
+  if (thinking !== key) return;
+  thinking = null;
+  if (result?.best) play(fromUci(result.best));
+  else renderStatus();
+}
+
+function showEval(key, line) {
+  if (key !== positionKey()) return;
+  evaluation = line;
+  renderEval();
+}
+
+function updateEval() {
+  const key = positionKey();
+  if (!settings.showEval) {
+    engine.cancel('eval');
+    evalKey = null;
+  } else if (evalKey !== key && !game.result && !computerToMove()) {
+    evalKey = key;
+    engine.cancel('eval');
+    const known = analysis.get(key);
+    if (known) evaluation = known;
+    if (!known || known.depth < evalSearch.depth) {
+      engine.search({ moves: game.uciMoves, ...evalSearch, tag: 'eval', onInfo: (line) => showEval(key, line) })
+        .then((result) => remember(key, result));
+    }
+  }
+  renderEval();
+}
+
+async function showHint() {
+  if (!hintAvailable()) return;
+  const key = positionKey();
+  hint = { key, pending: true };
+  renderGame();
+  engine.cancel('eval');
+  const result = await engine.search({
+    moves: game.uciMoves, ...hintSearch, tag: 'hint', onInfo: (line) => showEval(key, line)
+  });
+  if (hint?.key !== key) return;
+  remember(key, result);
+  hint = result?.best ? { key, ...fromUci(result.best), san: game.sanFor(result.best) } : { key, failed: true };
+  renderGame();
+}
+
+async function startReview() {
+  const moves = game.uciMoves;
+  const sans = game.notation();
+  const key = positionKey(moves);
+  const final = game.result?.reason === 'timeout' ? null : game.result;
+  const analysed = final ? moves.length : moves.length + 1;
+  review = { key, done: 0, total: moves.length + 1 };
+  renderReview();
+  const expectations = [];
+  const labels = [];
+  const bests = [];
+  for (let ply = 0; ply < analysed; ply++) {
+    const prefixKey = positionKey(moves.slice(0, ply));
+    if (!(analysis.get(prefixKey)?.depth >= reviewReuseDepth)) {
+      const result = await engine.search({ moves: moves.slice(0, ply), ...reviewSearch, tag: 'review' });
+      if (review?.key !== key) return;
+      if (!result?.line) {
+        review.error = true;
+        renderReview();
+        return;
+      }
+      remember(prefixKey, result);
+    }
+    const line = analysis.get(prefixKey);
+    expectations.push(whiteExpectation(line));
+    labels.push(formatEval(line));
+    bests.push(line.best);
+    review.done = ply + 1;
+    renderReview();
+  }
+  if (final) {
+    expectations.push(resultExpectation(final));
+    labels.push(final.winner ? playerNames[final.winner] + ' won' : 'Draw');
+    review.done = review.total;
+  }
+  if (review?.key !== key) return;
+  if (positionKey() !== key) {
+    review = null;
+    return;
+  }
+
+  const stats = Object.fromEntries(['w', 'b'].map((color) => [color, { moves: 0, accuracy: 0, inaccuracy: 0, mistake: 0, blunder: 0 }]));
+  review.moves = moves.map((uci, ply) => {
+    const mover = ply % 2 ? 'b' : 'w';
+    const own = (value) => mover === 'w' ? value : 1 - value;
+    const { grade, accuracy } = gradeMove(own(expectations[ply]), own(expectations[ply + 1]));
+    const best = grade && bests[ply] && bests[ply] !== uci ? game.sanFor(bests[ply], ply) : null;
+    stats[mover].moves++;
+    stats[mover].accuracy += accuracy;
+    if (grade) stats[mover][grade]++;
+    return { san: sans[ply], grade, best, before: labels[ply], after: labels[ply + 1] };
+  });
+  review.stats = stats;
+  renderReview();
+  renderMoves();
+}
+
+function showReviewDetail(ply) {
+  const entry = review?.moves?.[ply];
+  if (!entry) return;
+  const number = Math.floor(ply / 2) + 1 + (ply % 2 ? '…' : '.');
+  const grade = entry.grade ? ' is ' + (entry.grade === 'inaccuracy' ? 'an ' : 'a ') + entry.grade + '.' : '.';
+  const best = entry.best ? ' Best was ' + entry.best + '.' : '';
+  const detail = $('review-detail');
+  detail.textContent = number + ' ' + entry.san + grade + best + ' Evaluation ' + entry.before + ' → ' + entry.after + '.';
+  detail.hidden = false;
+  for (const button of $('moves').querySelectorAll('.move')) {
+    button.setAttribute('aria-pressed', String(button.dataset.ply === String(ply)));
   }
 }
 
@@ -275,8 +565,14 @@ function clearSelection() {
 function commitGame() {
   if (game.flagged && promotionDialog.open) promotionDialog.close();
   clearSelection();
+  if (hint && hint.key !== positionKey()) {
+    engine.cancel('hint');
+    hint = null;
+  }
   save();
   renderGame();
+  playComputer();
+  updateEval();
 }
 
 function play(move) {
@@ -302,7 +598,7 @@ function choosePromotion(moves) {
 }
 
 function selectSquare(square) {
-  if (checkFlag() || !game.canPlay) return;
+  if (checkFlag() || !game.canPlay || computerToMove()) return;
   const matching = candidates.filter((move) => move.to === square);
   if (matching.length > 1) {
     choosePromotion(matching);
@@ -349,12 +645,19 @@ board.addEventListener('keydown', (event) => {
     renderBoard();
   }
 });
+
 function undoMove() {
-  if (game.undo(Date.now())) commitGame();
+  const now = Date.now();
+  if (!game.undo(now)) return;
+  if (game.computer && game.turn === game.computer.color && game.canUndo) game.undo(now);
+  commitGame();
 }
 
 function redoMove() {
-  if (game.redo(Date.now())) commitGame();
+  const now = Date.now();
+  if (!game.redo(now)) return;
+  if (game.computer && game.turn === game.computer.color && game.canRedo) game.redo(now);
+  commitGame();
 }
 
 function flipBoard() {
@@ -371,27 +674,55 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function showNewGame(position) {
+  const { computer } = game;
   timeControl.value = game.mode;
+  opponentSelect.value = computer ? 'computer' : '';
+  if (computer) {
+    colorSelect.value = computer.color === 'w' ? 'b' : 'w';
+    levelSelect.value = String(computer.level);
+  }
+  $('computer-options').hidden = !opponentSelect.value;
   $('reset-note').hidden = !game.hasGame;
   $('timed-note').hidden = !timeControl.value;
   resetDialog.returnValue = 'cancel';
   openDialog(resetDialog, position);
 }
+opponentSelect.addEventListener('change', () => {
+  $('computer-options').hidden = !opponentSelect.value;
+});
 timeControl.addEventListener('change', () => {
   $('timed-note').hidden = !timeControl.value;
 });
 resetDialog.addEventListener('close', () => {
   if (resetDialog.returnValue !== 'confirm') return;
-  game.start(timeControl.value, Date.now());
+  const human = colorSelect.value === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : colorSelect.value;
+  const computer = opponentSelect.value ? { color: human === 'w' ? 'b' : 'w', level: Number(levelSelect.value) } : null;
+  engine.cancel('move');
+  engine.cancel('review');
+  thinking = null;
+  review = null;
+  evaluation = null;
+  game.start(timeControl.value, Date.now(), computer);
   commitGame();
 });
 
 function showMoves(position) {
   renderMoves();
+  renderReview();
   openDialog(historyDialog, position);
   const content = $('history-content');
   content.scrollTop = content.scrollHeight;
 }
+evalToggle.addEventListener('change', () => {
+  settings.showEval = evalToggle.checked;
+  store(settingsKey, JSON.stringify(settings));
+  updateEval();
+});
+reviewButton.addEventListener('click', startReview);
+$('moves').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-ply]');
+  if (button) showReviewDetail(Number(button.dataset.ply));
+});
 
 const standalone = matchMedia('(display-mode: standalone)');
 function updateInstall() {
@@ -447,7 +778,7 @@ function fitBoard() {
 
 window.addEventListener('resize', fitBoard);
 fitBoard();
-if (!checkFlag()) renderGame();
+if (!checkFlag()) commitGame();
 if ('serviceWorker' in navigator) {
   const workers = navigator.serviceWorker;
   function checkOffline() {

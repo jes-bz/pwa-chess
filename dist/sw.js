@@ -1,4 +1,4 @@
-const cacheName = 'pocket-chess-v14';
+const cacheName = 'pocket-chess-v15';
 const appUrl = self.registration.scope;
 const shellUrl = new URL(appUrl);
 const indexPath = new URL('index.html', shellUrl).pathname;
@@ -8,6 +8,10 @@ const assetNames = [
   appEntry,
   './game.mjs',
   './chess.mjs',
+  './engine.mjs',
+  './engine/stockfish-19-lite-single.js',
+  './engine/stockfish-19-lite-single.wasm',
+  './engine/COPYING.txt',
   './manifest.webmanifest',
   './apple-touch-icon.png',
   './favicon.ico',
@@ -53,7 +57,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   const isLaunch = request.mode === 'navigate' && url.origin === shellUrl.origin
     && (url.pathname === shellUrl.pathname || url.pathname === indexPath);
-  const isAsset = request.mode !== 'navigate' && assetUrls.has(request.url);
+  const isAsset = assetUrls.has(request.url);
   if (!isLaunch && !isAsset) return;
 
   event.respondWith((async () => {

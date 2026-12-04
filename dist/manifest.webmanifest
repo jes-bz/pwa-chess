@@ -2,7 +2,7 @@
   "id": "./",
   "name": "PWA Chess",
   "short_name": "PWA Chess",
-  "description": "Offline two-player chess on one device.",
+  "description": "Offline chess on one device, against a friend or the computer.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

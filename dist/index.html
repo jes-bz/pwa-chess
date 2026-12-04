@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <meta name="application-name" content="PWA Chess">
-  <meta name="description" content="Play two-player chess offline on one device.">
+  <meta name="description" content="Play chess offline on one device, against a friend or the computer.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
@@ -32,12 +32,14 @@
 
   <template id="seat-template">
     <section class="seat">
+      <div class="seat-meter" role="meter" aria-valuemin="0" aria-valuemax="100" hidden><div class="meter-fill"></div></div>
       <div class="seat-info">
         <div class="seat-summary">
           <span class="side" aria-hidden="true"></span>
           <div>
-            <p><span class="seat-name"></span> <span class="offline" role="img" aria-label="Offline ready" title="Offline ready" hidden></span></p>
+            <p><span class="seat-name"></span> <span class="offline" role="img" aria-label="Offline ready" title="Offline ready" hidden></span> <span class="seat-eval"></span></p>
             <p class="seat-status"></p>
+            <p class="seat-material" hidden></p>
           </div>
         </div>
         <div class="seat-timing">
@@ -67,6 +69,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1"/></svg>
           <span class="action-label">Moves</span>
         </button>
+        <button type="button" data-action="hint" aria-label="Hint" title="Hint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.5 10.9c.9.7 1.5 1.6 1.5 2.6v.5h4v-.5c0-1 .6-1.9 1.5-2.6A6 6 0 0 0 12 3Z"/></svg>
+          <span class="action-label">Hint</span>
+        </button>
         <button class="primary" type="button" data-action="new" aria-label="New game" title="New game" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
           <span class="action-label">New game</span>
@@ -86,6 +92,25 @@
     <h2 id="reset-title">New game</h2>
     <p id="reset-note" hidden>This replaces the current game.</p>
     <form method="dialog" class="new-game-form">
+      <label for="opponent">Opponent</label>
+      <select id="opponent">
+        <option value="">Another player on this device</option>
+        <option value="computer">Computer</option>
+      </select>
+      <div id="computer-options" class="field-pair" hidden>
+        <div>
+          <label for="player-color">You play</label>
+          <select id="player-color">
+            <option value="w">White</option>
+            <option value="b">Black</option>
+            <option value="random">Random</option>
+          </select>
+        </div>
+        <div>
+          <label for="level">Strength</label>
+          <select id="level"></select>
+        </div>
+      </div>
       <label for="time-control">Time per player</label>
       <select id="time-control">
         <option value="">Untimed</option>
@@ -100,14 +125,25 @@
         <button class="secondary" value="cancel">Cancel</button>
         <button class="primary" value="confirm">Start game</button>
       </div>
+      <p class="credits">Computer play and analysis use <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.1" target="_blank" rel="noopener">Stockfish.js 19</a>, licensed under the <a href="./engine/COPYING.txt" target="_blank" rel="noopener">GPL-3.0</a>.</p>
     </form>
   </dialog>
   <dialog id="history" aria-labelledby="history-title">
     <h2 id="history-title">Moves</h2>
+    <div class="analysis-tools">
+      <label class="toggle"><input type="checkbox" id="eval-toggle"> Evaluation <span id="eval-text" class="eval-text"></span></label>
+      <button id="review-start" class="secondary" type="button">Review game</button>
+    </div>
+    <p id="review-status" class="review-status" role="status" hidden></p>
+    <table id="review-summary" class="review-summary" hidden>
+      <thead><tr><th scope="col"></th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
+      <tbody></tbody>
+    </table>
     <div id="history-content" class="history-content">
       <p id="no-moves">Moves will appear here.</p>
       <ol id="moves" class="moves"></ol>
     </div>
+    <p id="review-detail" class="review-detail" role="status" hidden></p>
     <form method="dialog"><button class="secondary">Close</button></form>
   </dialog>
   <dialog id="install-help" aria-labelledby="install-title">

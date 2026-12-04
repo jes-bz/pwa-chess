@@ -1,7 +1,17 @@
 import { Chess } from './chess.mjs';
 
+const pieceValues = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
 function validTimes(times) {
   return times && ['w', 'b'].every((color) => Number.isFinite(times[color]) && times[color] >= 0);
+}
+
+function toUci({ from, to, promotion }) {
+  return from + to + (promotion ?? '');
+}
+
+export function fromUci(uci) {
+  return { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] };
 }
 
 export class Game {
@@ -12,8 +22,11 @@ export class Game {
   #result = null;
   #controls;
   #flipped = false;
+  #computer = null;
+  #levelCount;
 
-  constructor(modes, saved) {
+  constructor(modes, levelCount, saved) {
+    this.#levelCount = levelCount;
     this.#controls = new Map(modes.map((mode) => {
       const [minutes, seconds] = mode.split('+').map(Number);
       return [mode, { initial: minutes * 60_000, increment: seconds * 1000 }];
@@ -21,6 +34,7 @@ export class Game {
     if (!Array.isArray(saved?.moves)) return;
 
     this.#flipped = saved.flipped === true;
+    this.#computer = this.#validComputer(saved.computer);
     try {
       this.#history = saved.moves.map((move) => this.#chess.move(move));
     } catch {
@@ -66,6 +80,8 @@ export class Game {
   get canPlay() { return !this.result && (!this.#clock || this.running); }
   get canUndo() { return this.#clock ? !this.flagged && this.#clock.undo.length > 0 : this.#history.length > 0; }
   get canRedo() { return !this.result && this.#redo.length > 0; }
+  get computer() { return this.#computer; }
+  get uciMoves() { return this.#history.map(toUci); }
   get hasGame() { return this.#history.length > 0 || this.#redo.length > 0 || this.#clock !== null; }
   get moveCount() { return this.#history.length; }
   get lastMove() {
@@ -79,15 +95,39 @@ export class Game {
   notation() { return this.#history.map((move) => move.san); }
   flip() { this.#flipped = !this.#flipped; }
 
-  serialize() {
-    return JSON.stringify({ moves: this.notation(), flipped: this.flipped, clock: this.#clock, redo: this.#redo });
+  piecesTakenBy() {
+    const taken = { w: [], b: [] };
+    this.#history.forEach((move, ply) => {
+      if (move.captured) taken[ply % 2 ? 'b' : 'w'].push(move.captured);
+    });
+    return taken;
   }
 
-  start(mode, now) {
+  whiteMaterialLead() {
+    return this.board().flat().reduce((sum, piece) => (
+      piece ? sum + (piece.color === 'w' ? 1 : -1) * pieceValues[piece.type] : sum
+    ), 0);
+  }
+
+  sanFor(uci, ply = this.#history.length) {
+    const chess = new Chess();
+    for (const move of this.#history.slice(0, ply)) chess.move(move.san);
+    return chess.move(fromUci(uci)).san;
+  }
+
+  serialize() {
+    return JSON.stringify({
+      moves: this.notation(), flipped: this.flipped, clock: this.#clock, redo: this.#redo, computer: this.#computer
+    });
+  }
+
+  start(mode, now, computer = null) {
     this.#chess.reset();
     this.#history = [];
     this.#redo = [];
     this.#result = null;
+    this.#computer = this.#validComputer(computer);
+    if (this.#computer) this.#flipped = this.#computer.color === 'w';
     const control = this.#controls.get(mode);
     this.#clock = control ? {
       mode, remaining: { w: control.initial, b: control.initial }, startedAt: now, flagged: null, undo: []
@@ -167,6 +207,12 @@ export class Game {
     }
     this.#updateResult();
     return true;
+  }
+
+  #validComputer(computer) {
+    const { color, level } = computer ?? {};
+    return (color === 'w' || color === 'b') && Number.isInteger(level) && level >= 1 && level <= this.#levelCount
+      ? Object.freeze({ color, level }) : null;
   }
 
   #updateResult() {

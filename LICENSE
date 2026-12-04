@@ -6,6 +6,10 @@ This software, source code, documentation, configuration, generated artifacts,
 and whatever else happened to end up in this repository (collectively, the
 "Software") is released under the VibeCoded AI-Slop License v1.0.
 
+Exception: dist/engine/ contains Stockfish.js 19 (https://github.com/nmrugg/stockfish.js,
+tag v19.0.1), which is licensed under the GNU General Public License v3.0. See
+dist/engine/COPYING.txt. This license does not apply to those files.
+
 1. Permission
 
 Do whatever you want with the Software.
